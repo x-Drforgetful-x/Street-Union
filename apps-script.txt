@@ -1,0 +1,93 @@
+/**
+ * Google Apps Script Web App (POST endpoint)
+ * Spreadsheet: https://docs.google.com/spreadsheets/d/13xsxAmcMwqNIkuvmV09k8LDIxmkT9GxlEFnUe00-GI8/edit
+ *
+ * This Web App supports:
+ * 1) Subscribe requests (type="subscribe") -> writes to "Subscribers" sheet
+ * 2) Orders (type="order") -> writes to "Orders" sheet and generates SU-PTA-000123
+ *
+ * DEPLOY:
+ * Deploy > New deployment > Web App
+ * Execute as: Me
+ * Who has access: Anyone
+ */
+
+function doPost(e) {
+  var lock = LockService.getScriptLock();
+  lock.waitLock(10000);
+
+  try {
+    var data = JSON.parse(e.postData.contents || '{}');
+    var ss = SpreadsheetApp.openById("13xsxAmcMwqNIkuvmV09k8LDIxmkT9GxlEFnUe00-GI8");
+
+    // Ensure sheets exist
+    var ordersSh = ss.getSheetByName("Orders") || ss.insertSheet("Orders");
+    var subsSh   = ss.getSheetByName("Subscribers") || ss.insertSheet("Subscribers");
+    var counterSh = ss.getSheetByName("Counter") || ss.insertSheet("Counter");
+
+    // Setup headers once
+    if (ordersSh.getLastRow() === 0) {
+      ordersSh.appendRow(["Order Ref","Timestamp","Status","Name","Phone","Delivery","Area","Address","Delivery Fee","Notes","Items","Subtotal","Total"]);
+    }
+    if (subsSh.getLastRow() === 0) {
+      subsSh.appendRow(["Timestamp","Name","Phone","Business"]);
+    }
+    if (counterSh.getLastRow() === 0) {
+      counterSh.appendRow(["last_number"]);
+      counterSh.appendRow([122]); // so first becomes 123
+    }
+
+    // Handle subscribe
+    if (data.type === "subscribe") {
+      subsSh.appendRow([new Date(), data.name || "", data.phone || "", data.business || ""]);
+      return ContentService
+        .createTextOutput(JSON.stringify({ ok: true }))
+        .setMimeType(ContentService.MimeType.JSON);
+    }
+
+    // Handle order
+    if (data.type === "order") {
+      var prefix = data.prefix || "SU-PTA-";
+      var last = Number(counterSh.getRange(2, 1).getValue() || 0);
+      var next = last + 1;
+      counterSh.getRange(2, 1).setValue(next);
+
+      var ref = String(prefix) + String(next).padStart(6, "0");
+
+      var itemsText = (data.items || []).map(function(i){
+        return i.name + " x" + i.qty + " = R" + i.lineTotal;
+      }).join(" | ");
+
+      ordersSh.appendRow([
+        ref,
+        new Date(),
+        data.status || "PENDING",
+        (data.customer && data.customer.name) ? data.customer.name : "",
+        (data.customer && data.customer.phone) ? data.customer.phone : "",
+        (data.delivery && data.delivery.required) ? "YES" : "NO",
+        (data.delivery && data.delivery.area) ? data.delivery.area : "",
+        (data.delivery && data.delivery.address) ? data.delivery.address : "",
+        (data.delivery && data.delivery.fee) ? data.delivery.fee : 0,
+        data.notes || "",
+        itemsText,
+        data.subtotal || 0,
+        data.total || 0
+      ]);
+
+      return ContentService
+        .createTextOutput(JSON.stringify({ ok: true, ref: ref }))
+        .setMimeType(ContentService.MimeType.JSON);
+    }
+
+    return ContentService
+      .createTextOutput(JSON.stringify({ ok: false, error: "Unknown type" }))
+      .setMimeType(ContentService.MimeType.JSON);
+
+  } catch (err) {
+    return ContentService
+      .createTextOutput(JSON.stringify({ ok: false, error: String(err) }))
+      .setMimeType(ContentService.MimeType.JSON);
+  } finally {
+    lock.releaseLock();
+  }
+}
